@@ -22,8 +22,9 @@ namespace BitWallpaper.ViewModels;
 public partial class PairViewModel : ObservableObject, IDisposable
 {
     private DateTime lastChartLoadedDateTime = DateTime.MinValue;
-    private bool _isChartLoading;
+    private int? _chartLoadingVersion;
     private readonly List<DateTime> _chartTimes = [];
+    private int _chartVersion;
     private bool _isChartRefreshRunning;
     private readonly DispatcherTimer _dispatcherTimerChart = new();
 
@@ -327,6 +328,7 @@ public partial class PairViewModel : ObservableObject, IDisposable
             // When disabled, reset the chart loaded flag so that it will be reloaded when enabled again.
             if (!_isEnabled)
             {
+                _chartVersion++;
                 IsChartInitAndLoaded = false;
             }
 
@@ -1373,6 +1375,8 @@ public partial class PairViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            _chartVersion++;
+            IsChartInitAndLoaded = false;
             _selectedCandleType = value;
             OnPropertyChanged(nameof(SelectedCandleType));
             OnPropertyChanged(nameof(SelectedCandleTypeLabelString));
@@ -1508,7 +1512,7 @@ public partial class PairViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (_isChartLoading)
+        if (_chartLoadingVersion == _chartVersion)
         {
             Debug.WriteLine($"InitializeAndLoadAsync() skipped for {PairCode} because chart is already loading.");
             return;
@@ -1516,7 +1520,10 @@ public partial class PairViewModel : ObservableObject, IDisposable
 
         _dispatcherService.TryEnqueue(async () =>
         {
-            _isChartLoading = true;
+            if (!IsEnabled || IsChartInitAndLoaded || _chartLoadingVersion == _chartVersion)
+            {
+                return;
+            }
 
             try
             {
@@ -1540,10 +1547,6 @@ public partial class PairViewModel : ObservableObject, IDisposable
             catch (Exception ex)
             {
                 Debug.WriteLine($"InitializeAndLoadAsync() exception for {PairCode}: {ex}");
-            }
-            finally
-            {
-                _isChartLoading = false;
             }
 
         });
@@ -1722,6 +1725,15 @@ public partial class PairViewModel : ObservableObject, IDisposable
 
     private async Task LoadChartAsync(CandleTypes ct)
     {
+        if (!IsEnabled)
+        {
+            return;
+        }
+
+        var chartVersion = ++_chartVersion;
+        _chartLoadingVersion = chartVersion;
+        IsChartInitAndLoaded = false;
+
         try
         {
             if (Sections[0] is RectangularSection secn)
@@ -1730,15 +1742,15 @@ public partial class PairViewModel : ObservableObject, IDisposable
                 secn.Yj = (double)_ltp;
             }
 
-            if (!IsEnabled)
-            {
-                return;
-            }
-
             Debug.WriteLine($"LoadChartAsync() called for {PairCode} at {DateTime.Now:yyyy-MM-dd HH:mm:ss} with candle type {ct}");
 
             // gets new data.
             var res = await GetCandlesticksAsync(PairCode, ct);
+
+            if (chartVersion != _chartVersion || !IsEnabled || ct != SelectedCandleType)
+            {
+                return;
+            }
 
             if (res == null)
             {
@@ -1756,6 +1768,13 @@ public partial class PairViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             Debug.WriteLine($"LoadChartAsync() exception for {PairCode}: {ex}");
+        }
+        finally
+        {
+            if (_chartLoadingVersion == chartVersion)
+            {
+                _chartLoadingVersion = null;
+            }
         }
     }
 
@@ -2213,14 +2232,17 @@ public partial class PairViewModel : ObservableObject, IDisposable
         }
 
         _isChartRefreshRunning = true;
+        var chartVersion = _chartVersion;
+        var candleType = SelectedCandleType;
 
         try
         {
             // Replace this with a request for only the latest API period.
             // GetCandlesticksAsync currently downloads multiple days/years.
-            var refreshed = await _bitbankHttpService.GetLatestCandlesticksAsync(PairCode, SelectedCandleType);
+            var refreshed = await _bitbankHttpService.GetLatestCandlesticksAsync(PairCode, candleType);
 
-            if (refreshed is null ||
+            if (chartVersion != _chartVersion || !IsChartInitAndLoaded || !IsEnabled ||
+                candleType != SelectedCandleType || refreshed is null ||
                 Series[1].Values is not ObservableCollection<FinancialPoint> prices ||
                 Series[0].Values is not ObservableCollection<DateTimePoint> volumes)
             {
@@ -2273,39 +2295,8 @@ public partial class PairViewModel : ObservableObject, IDisposable
                 }
                 else
                 {
-                    // New timestamp: insert at its sorted position.
-                    index = ~index;
-                    _chartTimes.Insert(index, candle.TimeStamp);
-                    if (prices.Count > index)
-                    {
-                        // May be updated from ticker data. If the last price is the same timestamp, we don't want to add a duplicate candle.
-                        if (prices[prices.Count - 1].Date != candle.TimeStamp)
-                        {
-                            prices.Insert(index, price);
-                            Debug.WriteLine($"UpdateChartAsync Inserted Candlestick for {PairCode}: {candle.TimeStamp:yyyy-MM-dd HH:mm:ss} Open: {candle.Open}, High: {candle.High}, Low: {candle.Low}, Close: {candle.Close}, Volume: {candle.Volume}");
-                        }
-                        else
-                        {
-                            prices[index] = price;
-                            Debug.WriteLine($"UpdateChartAsync() Duplicate candlestick found and updated for {PairCode} at {candle.TimeStamp:yyyy-MM-dd HH:mm:ss}");
-                        }
-                    }
-                    else { Debug.WriteLine($"UpdateChartAsync() index {index} is out of range for prices.Count {prices.Count} for {PairCode} at {candle.TimeStamp:yyyy-MM-dd HH:mm:ss}"); }
-                    
-                    if (volumes.Count > index)
-                    {
-                        if (volumes[volumes.Count - 1].DateTime != volume.DateTime)
-                        {
-                            volumes.Insert(index, volume);
-                        }
-                        else
-                        {
-                            volumes[volumes.Count - 1] = volume;
-                        }
-                    }
-
-                    //prices.Insert(index, price);
-                    //volumes.Insert(index, volume);
+                    InsertCandle(~index, price, volume, prices, volumes);
+                    Debug.WriteLine($"UpdateChartAsync Inserted Candlestick for {PairCode}: {candle.TimeStamp:yyyy-MM-dd HH:mm:ss} Open: {candle.Open}, High: {candle.High}, Low: {candle.Low}, Close: {candle.Close}, Volume: {candle.Volume}");
                 }
             }
         }
@@ -2319,6 +2310,19 @@ public partial class PairViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void InsertCandle(int index, FinancialPoint price, DateTimePoint volume,
+        ObservableCollection<FinancialPoint> prices, ObservableCollection<DateTimePoint> volumes)
+    {
+        if (_chartTimes.Count != prices.Count || _chartTimes.Count != volumes.Count)
+        {
+            throw new InvalidOperationException("Chart timestamp, price, and volume collections are out of sync.");
+        }
+
+        _chartTimes.Insert(index, price.Date);
+        prices.Insert(index, price);
+        volumes.Insert(index, volume);
+    }
+
     // From Streaming Ticker Data
     private void UpdateCandleUsingTickerData(DateTime tickTime, BitbankTickerData data)
     {
@@ -2326,80 +2330,44 @@ public partial class PairViewModel : ObservableObject, IDisposable
 
         try
         {
-            if (Series[1].Values is not ObservableCollection<FinancialPoint> candles) { return; }
-
-            var candleStart = GetCandleStartDate(tickTime, SelectedCandleType);
-
-            // Search from newest to oldest; the active candle should be near the end.
-            for (var i = candles.Count - 1; i >= 0; i--)
+            if (Series[1].Values is not ObservableCollection<FinancialPoint> candles ||
+                Series[0].Values is not ObservableCollection<DateTimePoint> volumes)
             {
-                var candle = candles[i];
-
-                if (candle.Date != candleStart)
-                {
-                    //Debug.WriteLine($"UpdateCurrentCandle() skipping candle for {PairCode} at {candle.Date:yyyy-MM-dd HH:mm:ss} because it does not match the current candle start time {candleStart:yyyy-MM-dd HH:mm:ss}");
-                    continue;
-                }
-
-                //Debug.WriteLine($"UpdateCurrentCandle() found existing candle for {PairCode} at {candleStart:yyyy-MM-dd HH:mm:ss} with price {lastPrice:N0}");
-
-                var price = (double)data.Last;
-                var high = Math.Max(candle.High, price);
-                var low = Math.Min(candle.Low, price);
-                var open = candle.Open;
-
-                // Update the chart only if it has changed for performance reasons like high CPU usage.
-                if ((candle.Close == price) && (candle.High == high) && (candle.Low == low) && (candle.Open == open))
-                {
-                    //Debug.WriteLine($"UpdateCurrentCandle() skipping candle update for {PairCode} at {candleStart:yyyy-MM-dd HH:mm:ss} because the close price is already {data.Last:N0}");
-                    return;
-                }
-
-                //Debug.WriteLine($"UpdateCurrentCandle() updating candle for {PairCode} at {candleStart:yyyy-MM-dd HH:mm:ss} with price {data.Last:N0}");
-                //candles[i] = new FinancialPoint(candleStart, high, open, price, low);
-                candle.Close = price;
-                candle.High = high;
-                candle.Low = low;
-                candle.Open = open;
-                //candle.Open = open;//candle.Open == 0 ? price : candle.Open;
-
                 return;
             }
 
-            Debug.WriteLine($"If we reach here, no existing candle matched; creating a new one. {PairCode} at {candleStart:yyyy-MM-dd HH:mm:ss} with price {data.Last:N0}");
+            var candleStart = GetCandleStartDate(tickTime, SelectedCandleType);
+            var index = _chartTimes.Count > 0 && _chartTimes[_chartTimes.Count - 1] == candleStart
+                ? _chartTimes.Count - 1
+                : _chartTimes.BinarySearch(candleStart);
+            var price = (double)data.Last;
 
-            //DateTime timestamp = DateTimeOffset.FromUnixTimeMilliseconds(data.Timestamp).LocalDateTime;
-
-            if (Series[0].Values is ObservableCollection<DateTimePoint> volumes)
+            if (index >= 0)
             {
-                if (volumes[volumes.Count - 1].DateTime != candleStart)
+                var candle = candles[index];
+                var high = Math.Max(candle.High, price);
+                var low = Math.Min(candle.Low, price);
+
+                // Avoid unnecessary chart updates when the candle has not changed.
+                if (candle.Close == price && candle.High == high && candle.Low == low)
                 {
-                    // TODO: we need to load chart independently after all.
-                    // data.Vol is 24-hour rolling volume. So, we can't use it here.
-                    //volumes.Add(new DateTimePoint(candleStart, (double)data.Vol));
-                    // For now, just add a placeholder value of 0 for the volume.
-                    volumes.Add(new DateTimePoint(candleStart, 0));
+                    return;
                 }
+
+                candle.Close = price;
+                candle.High = high;
+                candle.Low = low;
+                return;
             }
 
-            if (Series[1].Values is ObservableCollection<FinancialPoint>)
-            {
-                if (candles[candles.Count - 1].Date != candleStart)
-                {
-                    candles.Add(new FinancialPoint(candleStart, (double)data.Last, (double)data.Last, (double)data.Last, (double)data.Last));
-                    Debug.WriteLine($"UpdateCandleUsingTickerData Added Candlestick for {PairCode}: {candleStart:yyyy-MM-dd HH:mm:ss} Open: {(double)data.Last}, High: {(double)data.Last}, Low: {(double)data.Last}, Close: {(double)data.Last}, Volume: {0}");
-                }
-                else
-                {
-                    // Do not update candle. The chart update is more accurate.
-                    Debug.WriteLine("UpdateCandleUsingTickerData Duplicated candle found. Ignoring.");
-                }
-            }
+            // Ticker volume is a 24-hour rolling value, so use a placeholder until the REST refresh.
+            InsertCandle(~index, new FinancialPoint(candleStart, price, price, price, price),
+                new DateTimePoint(candleStart, 0), candles, volumes);
+            Debug.WriteLine($"UpdateCandleUsingTickerData Added Candlestick for {PairCode}: {candleStart:yyyy-MM-dd HH:mm:ss} Open: {price}, High: {price}, Low: {price}, Close: {price}, Volume: {0}");
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"UpdateCurrentCandle() exception for {PairCode}: {ex}");
-            return;
         }
     }
 
@@ -2760,16 +2728,11 @@ public partial class PairViewModel : ObservableObject, IDisposable
         SelectedCandleType = candleType;
 
         // clear chart data.
-        Series[0].Values = new ObservableCollection<DateTimePoint>
-        {
-            //new DateTimePoint(DateTime.Now, 1)
-        };
-        Series[1].Values = new ObservableCollection<FinancialPoint>
-        {
-            //new(DateTime.Now, 100, 0, 0, 0)
-        };
+        _chartTimes.Clear();
+        Series[0].Values = new ObservableCollection<DateTimePoint>();
+        Series[1].Values = new ObservableCollection<FinancialPoint>();
 
-        await LoadChartAsync(SelectedCandleType);
+        await LoadChartAsync(candleType);
     }
 
     #endregion
