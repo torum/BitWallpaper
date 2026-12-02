@@ -16,7 +16,7 @@
 		<Nullable>enable</Nullable>
 		<Optimize>true</Optimize>
 
-		<AssemblyVersion>2.1.2.0</AssemblyVersion>
+		<AssemblyVersion>2.1.3.0</AssemblyVersion>
 
 		<!-- Unpackaged Debug Developing -->
 		<WindowsPackageType>None</WindowsPackageType>
@@ -106,11 +106,11 @@
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
 		<PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
 		<PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
-		<PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.261102100">
+		<PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.261201100">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
-		<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+		<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
 		<PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.8.0" />
 		<!--
 		<PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.3.12" />
